@@ -412,6 +412,28 @@ async function loadList() {
   publish();
 }
 
+async function publishHome() {
+  await ensureConfig();
+  if (!originBase() || !activeToken()) {
+    harbor.setHome([]);
+    return;
+  }
+  try {
+    const [movies, shows] = await Promise.all([
+      mcRequest("httpGet", "/api/v1/discover/collections/" + encodeURIComponent("tmdb:movie:popular") + "/titles?limit=8&page=1"),
+      mcRequest("httpGet", "/api/v1/discover/collections/" + encodeURIComponent("tmdb:tv:popular") + "/titles?limit=8&page=1"),
+    ]);
+    const titles = []
+      .concat(movies && Array.isArray(movies.titles) ? movies.titles : [])
+      .concat(shows && Array.isArray(shows.titles) ? shows.titles : [])
+      .slice(0, 16);
+    const items = await cardsFrom(titles);
+    harbor.setHome({ title: "TMDB 热门", items: items.slice(0, 16) });
+  } catch {
+    // 首页这一行失败时保留上一次的内容。
+  }
+}
+
 function creditList(meta) {
   const people = [];
   const seen = new Set();
@@ -714,7 +736,12 @@ harbor.on("settings", async (payload) => {
   if (changed || nextPassword) {
     page = 1;
     void loadList();
+    void publishHome();
   }
+});
+
+harbor.on("home", () => {
+  void publishHome();
 });
 
 harbor.on("filter", (payload) => {
@@ -749,6 +776,11 @@ publishSettings();
 void (async () => {
   await ensureConfig();
   publishSettings();
-  if (!originBase() || !activeToken()) showError("先在设置里填写 MovieClaw 令牌，或用成员账号登录", true);
-  else void loadList();
+  if (!originBase() || !activeToken()) {
+    showError("先在设置里填写 MovieClaw 令牌，或用成员账号登录", true);
+    harbor.setHome([]);
+  } else {
+    void loadList();
+    void publishHome();
+  }
 })();

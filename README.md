@@ -8,7 +8,9 @@ Harbor 的第三方插件市场仓库。插件把 TMDB 浏览接到自己的 Mov
 2. 在「插件市场」里找到 **MovieClaw TMDB**，安装并启用。
 3. 打开插件设置，填写：
    - **MovieClaw 地址**：手机能访问到的地址，例如 `http://192.168.2.3:3000`（只写协议、主机和端口）。
-   - **MovieClaw 令牌**：在 MovieClaw 网页「设置 → 设备 → 手工创建令牌」创建一枚，复制令牌。
+   - 两种认证方式二选一：
+     - **MovieClaw 令牌**：在 MovieClaw 网页「设置 → 设备 → 手工创建令牌」创建一枚（管理员级）。
+     - **成员账号 + 成员密码**：填 MovieClaw 家庭成员的用户名和密码。插件会调用 `/api/v1/auth/device/login` 换一枚成员级设备令牌，密码不保存；之后只保存成员设备令牌。适合把插件分享给家人。
 
 ## 使用
 
@@ -20,5 +22,6 @@ Harbor 的第三方插件市场仓库。插件把 TMDB 浏览接到自己的 Mov
 ## 说明
 
 - 浏览和订阅只请求 MovieClaw：`/api/v1/discover/...`、`/api/v1/search/titles`、`/api/v1/subscriptions`。
+- 成员账号需要 MovieClaw 里开启「订阅」能力（默认开启），并且不需要 PT 站点搜索能力；成员的库可见范围、内容分级仍由 MovieClaw 成员设置控制。
 - 海报和剧照由 MovieClaw 的 `/api/v1/images/proxy` 代取（该接口需要令牌，所以插件在脚本里带令牌取图，再以 data URL 交给 Harbor），手机不需要直连 TMDB。
 - 需要 Harbor Pro 的插件功能。

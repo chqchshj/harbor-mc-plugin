@@ -31,6 +31,9 @@ const VIEWS = ["poster", "thumb", "list"];
 
 let mcOrigin = "";
 let mcToken = "";
+let mcUsername = "";
+let mcMemberToken = "";
+let mcInstallId = "";
 let filterId = "movie-trending";
 let groupId = "movie";
 let query = "";
@@ -53,6 +56,16 @@ function clip(value, max) {
 
 function originBase() {
   return String(mcOrigin || "").trim().replace(/\/$/, "");
+}
+
+function activeToken() {
+  return String(mcToken || "").trim() || String(mcMemberToken || "").trim();
+}
+
+async function saveConfig() {
+  await harbor.call("storageSet", {
+    value: { mcOrigin, mcToken, mcUsername, mcMemberToken, mcInstallId },
+  });
 }
 
 function ratingOf(value) {
@@ -110,15 +123,21 @@ async function ensureConfig() {
       const stored = saved && typeof saved === "object" ? saved : {};
       mcOrigin = typeof stored.mcOrigin === "string" ? stored.mcOrigin.trim() : "";
       mcToken = typeof stored.mcToken === "string" ? stored.mcToken.trim() : "";
+      mcUsername = typeof stored.mcUsername === "string" ? stored.mcUsername.trim() : "";
+      mcMemberToken = typeof stored.mcMemberToken === "string" ? stored.mcMemberToken.trim() : "";
+      mcInstallId = typeof stored.mcInstallId === "string" ? stored.mcInstallId.trim() : "";
     });
   }
   await configReady;
 }
 
 function publishSettings() {
+  let notice = "";
+  if (!originBase()) notice = "还没有 MovieClaw 地址";
+  else if (!activeToken()) notice = mcUsername ? "请填写成员密码登录" : "还没有 MovieClaw 令牌";
   harbor.setSettings({
-    description: "MovieClaw 负责访问 TMDB 和图片：列表、搜索、详情、海报都走 MovieClaw 服务器，手机只连 MovieClaw。填好地址和令牌后，可以在卡片右键或详情页点「订阅到 MC」。",
-    notice: !mcOrigin || !mcToken ? "还没有 MovieClaw 地址或令牌" : "",
+    description: "MovieClaw 负责访问 TMDB 和图片：列表、搜索、详情、海报都走 MovieClaw 服务器，手机只连 MovieClaw。可以填管理员令牌；也可以填家庭成员账号密码，登录后拿到成员级设备令牌，权限只限该成员。",
+    notice,
     fields: [
       {
         id: "mcOrigin",
@@ -131,10 +150,26 @@ function publishSettings() {
       {
         id: "mcToken",
         type: "text",
-        label: "MovieClaw 令牌",
-        placeholder: "在 MovieClaw 设置 → 设备 → 手工创建令牌",
+        label: "MovieClaw 令牌（可选）",
+        placeholder: "管理员令牌或成员设备令牌",
         value: mcToken,
-        description: "请求头 Authorization: Bearer；只保存在这台设备上",
+        description: "留空则用下面的成员账号登录",
+      },
+      {
+        id: "mcUsername",
+        type: "text",
+        label: "成员账号（可选）",
+        placeholder: "MovieClaw 家庭成员用户名",
+        value: mcUsername,
+        description: "用成员账号登录会拿到成员级设备令牌",
+      },
+      {
+        id: "mcPassword",
+        type: "text",
+        label: "成员密码（仅登录时用）",
+        placeholder: "首次登录或令牌失效时填写",
+        value: "",
+        description: "不会保存；登录成功后只保存成员设备令牌",
       },
     ],
   });
@@ -142,10 +177,11 @@ function publishSettings() {
 
 async function mcRequest(method, path, body) {
   const origin = originBase();
-  if (!origin || !mcToken) throw new Error("先在设置里填写 MovieClaw 地址和令牌");
+  const token = activeToken();
+  if (!origin || !token) throw new Error("先在设置里填写 MovieClaw 令牌，或用成员账号登录");
   const args = {
     url: origin + path,
-    headers: { Authorization: "Bearer " + mcToken, Accept: "application/json", "Accept-Language": "zh-CN,zh;q=0.9" },
+    headers: { Authorization: "Bearer " + token, Accept: "application/json", "Accept-Language": "zh-CN,zh;q=0.9" },
     includeHeaders: true,
   };
   if (body !== undefined) {
@@ -166,20 +202,62 @@ async function mcRequest(method, path, body) {
   return parsed && parsed.data !== undefined ? parsed.data : parsed;
 }
 
+async function memberLogin(password) {
+  const origin = originBase();
+  if (!origin) throw new Error("先填写 MovieClaw 地址");
+  if (!mcUsername) throw new Error("先填写成员账号");
+  if (!password) throw new Error("填写成员密码");
+  if (!mcInstallId) {
+    mcInstallId = "harbor-" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+  }
+  const body = {
+    username: mcUsername,
+    password,
+    client: {
+      kind: "android",
+      installation_id: mcInstallId,
+      name: "Harbor",
+      platform: "Harbor 插件",
+    },
+  };
+  const res = await harbor.call("httpPost", {
+    url: origin + "/api/v1/auth/device/login",
+    headers: { "Content-Type": "application/json", Accept: "application/json", "Accept-Language": "zh-CN,zh;q=0.9" },
+    body: JSON.stringify(body),
+    includeHeaders: true,
+  });
+  let parsed = null;
+  if (res && typeof res.body === "string" && res.body) {
+    try { parsed = JSON.parse(res.body); } catch {}
+  }
+  if (!res || res.status < 200 || res.status >= 300 || (parsed && parsed.success === false)) {
+    const message = parsed && (parsed.message || parsed.detail)
+      ? String(parsed.message || parsed.detail)
+      : "MovieClaw 登录失败（" + (res && res.status) + "）";
+    throw new Error(message);
+  }
+  const token = parsed && parsed.data && parsed.data.token ? String(parsed.data.token) : "";
+  if (!token) throw new Error("MovieClaw 没有返回成员令牌");
+  mcMemberToken = token;
+  await saveConfig();
+  return token;
+}
+
 const imageCache = new Map();
 
 async function imageData(url, width) {
   const source = typeof url === "string" ? url.trim() : "";
   if (!source) return "";
   const origin = originBase();
-  if (!origin || !mcToken) return "";
+  const token = activeToken();
+  if (!origin || !token) return "";
   const key = width + "|" + source;
   if (imageCache.has(key)) return imageCache.get(key);
   const pending = (async () => {
     try {
       const res = await harbor.call("httpGet", {
         url: origin + MC_IMAGE_PROXY + "?url=" + encodeURIComponent(source) + "&w=" + width,
-        headers: { Authorization: "Bearer " + mcToken, "Accept-Language": "zh-CN,zh;q=0.9" },
+        headers: { Authorization: "Bearer " + token, "Accept-Language": "zh-CN,zh;q=0.9" },
         responseType: "base64",
         includeHeaders: true,
         timeoutMs: 15000,
@@ -285,8 +363,8 @@ async function loadList() {
   const gen = ++requestGen;
   await ensureConfig();
   if (gen !== requestGen) return;
-  if (!originBase() || !mcToken) {
-    showError("先在设置里填写 MovieClaw 地址和令牌", true);
+  if (!originBase() || !activeToken()) {
+    showError("先在设置里填写 MovieClaw 令牌，或用成员账号登录", true);
     return;
   }
   rows = [];
@@ -409,7 +487,7 @@ harbor.handle("getDetail", async (args) => {
 harbor.handle("search", async (payload) => {
   await ensureConfig();
   const keyword = payload && typeof payload.query === "string" ? payload.query.trim().slice(0, 80) : "";
-  if (!originBase() || !mcToken || keyword.length < 2) return { items: [] };
+  if (!originBase() || !activeToken() || keyword.length < 2) return { items: [] };
   try {
     const data = await mcRequest("httpPost", "/api/v1/search/titles", {
       query: keyword,
@@ -454,7 +532,7 @@ harbor.handle("getActionForm", async (args) => {
   let preview = null;
   let libraries = [];
   let notice = "";
-  if (target && originBase() && mcToken) {
+  if (target && originBase() && activeToken()) {
     try {
       preview = await mcRequest("httpPost", "/api/v1/subscriptions/title-preview", { title_ref: target.ref });
     } catch (error) {
@@ -546,8 +624,8 @@ async function subscribe(payload) {
       return;
     }
     await ensureConfig();
-    if (!originBase() || !mcToken) {
-      await harbor.call("notify", { message: "先在设置里填写 MovieClaw 地址和令牌", level: "error" });
+    if (!originBase() || !activeToken()) {
+      await harbor.call("notify", { message: "先在设置里填写 MovieClaw 令牌，或用成员账号登录", level: "error" });
       return;
     }
     const values = payload.values && typeof payload.values === "object" ? payload.values : {};
@@ -612,13 +690,28 @@ harbor.on("settings", async (payload) => {
   const values = payload && payload.values ? payload.values : {};
   const nextOrigin = typeof values.mcOrigin === "string" ? values.mcOrigin.trim() : "";
   const nextToken = typeof values.mcToken === "string" ? values.mcToken.trim() : "";
-  const changed = nextOrigin !== mcOrigin || nextToken !== mcToken;
+  const nextUsername = typeof values.mcUsername === "string" ? values.mcUsername.trim() : "";
+  const nextPassword = typeof values.mcPassword === "string" ? values.mcPassword.trim() : "";
+  const usernameChanged = nextUsername !== mcUsername;
+  const changed = nextOrigin !== mcOrigin || nextToken !== mcToken || usernameChanged;
   mcOrigin = nextOrigin;
   mcToken = nextToken;
-  await harbor.call("storageSet", { value: { mcOrigin, mcToken } });
+  mcUsername = nextUsername;
+  if (usernameChanged) mcMemberToken = "";
+  if (nextPassword && nextUsername) mcToken = "";
+  await saveConfig();
   configReady = Promise.resolve();
+  if (nextPassword && nextUsername) {
+    try {
+      await memberLogin(nextPassword);
+      await harbor.call("notify", { message: "成员账号登录成功", level: "success" });
+    } catch (error) {
+      const message = error instanceof Error && error.message ? error.message : "成员登录失败";
+      await harbor.call("notify", { message: String(message).slice(0, 80), level: "error" });
+    }
+  }
   publishSettings();
-  if (changed) {
+  if (changed || nextPassword) {
     page = 1;
     void loadList();
   }
@@ -656,6 +749,6 @@ publishSettings();
 void (async () => {
   await ensureConfig();
   publishSettings();
-  if (!originBase() || !mcToken) showError("先在设置里填写 MovieClaw 地址和令牌", true);
+  if (!originBase() || !activeToken()) showError("先在设置里填写 MovieClaw 令牌，或用成员账号登录", true);
   else void loadList();
 })();

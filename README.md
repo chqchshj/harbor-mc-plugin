@@ -1,0 +1,24 @@
+# Harbor · MovieClaw TMDB
+
+Harbor 的第三方插件市场仓库。插件把 TMDB 浏览接到自己的 MovieClaw 服务器上：分类、搜索、详情、海报全部走 MovieClaw，手机只连 MovieClaw；在卡片右键或详情页点「订阅到 MC」，直接向 MovieClaw 提交订阅。
+
+## 安装
+
+1. 打开 Harbor → 插件 → 管理市场 → 添加仓库：`chqchshj/harbor-mc-plugin`（或 `https://github.com/chqchshj/harbor-mc-plugin`）。
+2. 在「插件市场」里找到 **MovieClaw TMDB**，安装并启用。
+3. 打开插件设置，填写：
+   - **MovieClaw 地址**：手机能访问到的地址，例如 `http://192.168.2.3:3000`（只写协议、主机和端口）。
+   - **MovieClaw 令牌**：在 MovieClaw 网页「设置 → 设备 → 手工创建令牌」创建一枚，复制令牌。
+
+## 使用
+
+- 侧栏进入 **TMDB · MC**，电影/剧集按片单浏览，支持搜索和翻页。
+- 卡片右键 → **订阅到 MC**；或打开插件详情 → **订阅到 MC**。
+- 剧集在弹窗里选季（默认按 MovieClaw 建议），可打开「自动续订未来新集」；电影只有媒体库选项。
+- 媒体库留空选「默认」，按 MovieClaw 的默认路由入库。
+
+## 说明
+
+- 浏览和订阅只请求 MovieClaw：`/api/v1/discover/...`、`/api/v1/search/titles`、`/api/v1/subscriptions`。
+- 海报和剧照由 MovieClaw 的 `/api/v1/images/proxy` 代取（该接口需要令牌，所以插件在脚本里带令牌取图，再以 data URL 交给 Harbor），手机不需要直连 TMDB。
+- 需要 Harbor Pro 的插件功能。

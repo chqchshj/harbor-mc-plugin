@@ -4,7 +4,7 @@
     {
       "id": "mc-tmdb",
       "name": "MovieClaw TMDB",
-      "version": "1.1.3",
+      "version": "1.1.4",
       "author": "chqchshj",
       "description": "通过 MovieClaw 服务器浏览 TMDB 电影和剧集：分类、搜索、详情、海报都走 MovieClaw；在卡片或详情里点订阅，直接把订阅请求发给 MovieClaw。需要 MovieClaw 地址和令牌。",
       "path": "plugins/mc-tmdb"
@@ -12,7 +12,7 @@
     {
       "id": "mc-douban",
       "name": "MovieClaw 豆瓣",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "author": "chqchshj",
       "description": "通过 MovieClaw 服务器浏览豆瓣电影和剧集榜单：分类、搜索、详情、海报都走 MovieClaw；在卡片或详情里点订阅，直接把订阅请求发给 MovieClaw。需要 MovieClaw 地址和令牌。",
       "path": "plugins/mc-douban"

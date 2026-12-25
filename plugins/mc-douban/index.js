@@ -429,9 +429,11 @@ async function loadList() {
     filterId = current.filter.id;
     groupId = current.group.id;
   }
-  rows = [];
-  total = 0;
-  hasMore = false;
+  if (page <= 1) {
+    rows = [];
+    total = 0;
+    hasMore = false;
+  }
   status = "loading";
   errorText = "";
   errorAction = "";
@@ -847,6 +849,8 @@ harbor.on("home", () => {
 
 harbor.on("filter", (payload) => {
   const id = payload && typeof payload.id === "string" ? payload.id : "";
+  const prevFilterId = filterId;
+  const prevGroupId = groupId;
   let found = filterInfo(id);
   if (!found && payload && Array.isArray(payload.ids)) {
     for (const candidate of payload.ids) {
@@ -854,21 +858,27 @@ harbor.on("filter", (payload) => {
       if (found) break;
     }
   }
-  if (!found) return;
-  const nextGroup = found.group.id;
+  if (!found) {
+    if (!payload || payload.reason !== "page") return;
+  } else {
+    filterId = found.filter.id;
+    groupId = found.group.id;
+  }
+  if (!filterInfo(filterId)) {
+    filterId = GROUPS[0].filters[0].id;
+    groupId = GROUPS[0].id;
+  }
   const nextQuery = payload && typeof payload.query === "string" ? payload.query.trim().slice(0, 80) : "";
   const nextPage = payload && typeof payload.page === "number"
     ? Math.max(1, Math.min(500, Math.floor(payload.page)))
     : 1;
   if (
-    id === filterId &&
-    nextGroup === groupId &&
+    filterId === prevFilterId &&
+    groupId === prevGroupId &&
     nextQuery === query &&
     nextPage === page &&
     status !== "error"
   ) return;
-  filterId = id;
-  groupId = nextGroup;
   query = nextQuery;
   page = nextPage;
   void loadList();

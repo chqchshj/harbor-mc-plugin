@@ -20,9 +20,9 @@
     {
       "id": "avdb",
       "name": "AVDB",
-      "version": "1.0.1",
+      "version": "1.1.0",
       "author": "chqchshj",
-      "description": "连接自建 AVDB：浏览帖子（资源库），按站点和分区筛选，搜索番号与关键词，查看详情、图集和资源链接。需要 AVDB 地址和账号。",
+      "description": "连接自建 AVDB：浏览帖子（资源库），按站点和分区筛选，搜索番号与关键词，查看详情和图集；支持把帖子推给 AVDB 下载器，以及按分区/站点/关键词创建订阅规则，由 AVDB 定时自动下载。需要 AVDB 地址和账号。",
       "path": "plugins/avdb"
     }
   ]

@@ -7,6 +7,8 @@ const FALLBACK_GROUPS = [
 let origin = "";
 let token = "";
 let username = "";
+let downloader = "";
+let savePath = "";
 let index = {};
 let configReady = null;
 
@@ -46,6 +48,8 @@ async function ensureConfig() {
       origin = typeof stored.avdbOrigin === "string" ? stored.avdbOrigin.trim() : "";
       token = typeof stored.avdbToken === "string" ? stored.avdbToken.trim() : "";
       username = typeof stored.avdbUsername === "string" ? stored.avdbUsername.trim() : "";
+      downloader = typeof stored.avdbDownloader === "string" ? stored.avdbDownloader.trim() : "";
+      savePath = typeof stored.avdbSavePath === "string" ? stored.avdbSavePath.trim() : "";
       index = stored.avdbIndex && typeof stored.avdbIndex === "object" ? stored.avdbIndex : {};
     });
   }
@@ -54,7 +58,7 @@ async function ensureConfig() {
 
 async function saveConfig() {
   await harbor.call("storageSet", {
-    value: { avdbOrigin: origin, avdbToken: token, avdbUsername: username, avdbIndex: index },
+    value: { avdbOrigin: origin, avdbToken: token, avdbUsername: username, avdbDownloader: downloader, avdbSavePath: savePath, avdbIndex: index },
   });
 }
 
@@ -90,6 +94,22 @@ function publishSettings() {
         placeholder: "首次登录或令牌失效时填写",
         value: "",
         description: "不会保存；登录成功后只保存令牌",
+      },
+      {
+        id: "avdbDownloader",
+        type: "text",
+        label: "下载器（可选）",
+        placeholder: "clouddrive",
+        value: downloader,
+        description: "留空自动用 AVDB 第一个可用下载器",
+      },
+      {
+        id: "avdbSavePath",
+        type: "text",
+        label: "保存目录（可选）",
+        placeholder: "/115open/newbm",
+        value: savePath,
+        description: "留空自动用下载器的第一个目录",
       },
     ],
   });
@@ -553,21 +573,206 @@ harbor.handle("search", async (payload) => {
   }
 });
 
+async function resolveDownloadTarget() {
+  const list = await avdb("httpGet", "/api/v1/config/downloaders");
+  const downloaders = Array.isArray(list) ? list : [];
+  if (downloader) {
+    const found = downloaders.find((d) => d && d.id === downloader);
+    if (!found) throw new Error("找不到下载器：" + downloader);
+    if (savePath) return { downloader, savePath };
+    const first = found.save_paths && found.save_paths[0] && found.save_paths[0].path;
+    if (first) return { downloader, savePath: first };
+  }
+  if (savePath) {
+    const found = downloaders.find((d) => d && Array.isArray(d.save_paths) && d.save_paths.some((p) => p && p.path === savePath));
+    if (found) return { downloader: found.id, savePath };
+  }
+  for (const d of downloaders) {
+    const first = d && d.save_paths && d.save_paths[0] && d.save_paths[0].path;
+    if (d && d.id && first) return { downloader: d.id, savePath: first };
+  }
+  throw new Error("AVDB 没有配置可用的下载器");
+}
+
+async function notify(message, level) {
+  await harbor.call("notify", { message: String(message).slice(0, 80), level: level || "success" });
+}
+
+async function downloadItem(payload) {
+  try {
+    await ensureConfig();
+    const id = payload && payload.item && payload.item.id ? String(payload.item.id) : "";
+    const item = await resolveItem(id);
+    if (!item) throw new Error("没有这条资源");
+    const target = await resolveDownloadTarget();
+    await avdb(
+      "httpGet",
+      "/api/v1/articles/download/manul?tid=" + encodeURIComponent(String(item.tid))
+        + "&downloader=" + encodeURIComponent(target.downloader)
+        + "&save_path=" + encodeURIComponent(target.savePath),
+    );
+    await notify("已提交下载：" + (item.number || item.title || item.tid));
+  } catch (error) {
+    await notify(error instanceof Error && error.message ? error.message : "下载没有提交成功", "error");
+  }
+}
+
+async function ensureSubscribeTask(ruleId) {
+  const tasks = await avdb("httpGet", "/api/v1/tasks/");
+  const list = Array.isArray(tasks) ? tasks : [];
+  const task = list.find((t) => t && t.task_func === "download_by_route" && t.task_name === "Harbor 订阅入库");
+  if (!task) {
+    return avdb("httpPost", "/api/v1/tasks/", {
+      id: 0,
+      task_name: "Harbor 订阅入库",
+      task_func: "download_by_route",
+      task_args: JSON.stringify({ rule_id_list: [ruleId], offset_days: 1 }),
+      task_cron: "0 * * * *",
+      thread_count: 5,
+      send_notification: false,
+      enable: true,
+    });
+  }
+  let args = {};
+  try { args = JSON.parse(task.task_args || "{}"); } catch { args = {}; }
+  const ids = Array.isArray(args.rule_id_list)
+    ? args.rule_id_list.map((v) => Number(v)).filter((v) => Number.isInteger(v) && v > 0)
+    : [];
+  if (!ids.includes(ruleId)) ids.push(ruleId);
+  const offset = Number(args.offset_days) > 0 ? Number(args.offset_days) : 1;
+  if (ids.length === (Array.isArray(args.rule_id_list) ? args.rule_id_list.length : 0) && task.enable) return task;
+  return avdb("httpPut", "/api/v1/tasks/", {
+    id: task.id,
+    task_name: task.task_name,
+    task_func: task.task_func,
+    task_args: JSON.stringify({ ...args, rule_id_list: ids, offset_days: offset }),
+    task_cron: task.task_cron || "0 * * * *",
+    thread_count: task.thread_count || 5,
+    send_notification: Boolean(task.send_notification),
+    enable: true,
+  });
+}
+
+async function createSubscribeRule(spec) {
+  const target = await resolveDownloadTarget();
+  const website = spec.website || "ALL";
+  const section = spec.section || "ALL";
+  const category = spec.category || "ALL";
+  const regex = String(spec.regex || "").trim();
+  if (regex) {
+    try { new RegExp(regex); } catch { throw new Error("正则写法无效"); }
+  }
+  const rules = await avdb("httpGet", "/api/v1/rules/");
+  const list = Array.isArray(rules) ? rules : [];
+  const same = list.find((r) => r
+    && String(r.website || "").toUpperCase() === String(website).toUpperCase()
+    && String(r.section || "") === String(section)
+    && String(r.category || "") === String(category)
+    && String(r.regex || "").trim() === regex
+    && r.downloader === target.downloader
+    && r.save_path === target.savePath);
+  let ruleId = same ? same.id : 0;
+  if (!ruleId) {
+    const created = await avdb("httpPost", "/api/v1/rules/", {
+      id: 0,
+      website,
+      section,
+      category,
+      regex,
+      downloader: target.downloader,
+      save_path: target.savePath,
+    });
+    ruleId = created && created.id ? created.id : 0;
+    if (!ruleId) throw new Error("AVDB 没有返回规则 ID");
+  }
+  await ensureSubscribeTask(ruleId);
+  return { ruleId, created: !same };
+}
+
+async function subscribeItem(payload, mode) {
+  try {
+    await ensureConfig();
+    const id = payload && payload.item && payload.item.id ? String(payload.item.id) : "";
+    const item = await resolveItem(id);
+    if (!item) throw new Error("没有这条资源");
+    let spec;
+    if (mode === "keyword") {
+      const values = payload.values && typeof payload.values === "object" ? payload.values : {};
+      const regex = typeof values.regex === "string" ? values.regex.trim() : "";
+      if (!regex) throw new Error("填写标题匹配正则");
+      const scope = values.scope === "all" ? "all" : "site";
+      spec = { website: scope === "all" ? "ALL" : (item.website || "ALL"), section: "ALL", category: "ALL", regex };
+    } else if (mode === "site") {
+      spec = { website: item.website || "ALL", section: "ALL", category: "ALL", regex: "" };
+    } else {
+      spec = { website: item.website || "ALL", section: item.section || "ALL", category: item.category || "ALL", regex: "" };
+    }
+    const result = await createSubscribeRule(spec);
+    await notify(result.created ? "已创建订阅规则 #" + result.ruleId : "已订阅规则 #" + result.ruleId);
+  } catch (error) {
+    await notify(error instanceof Error && error.message ? error.message : "订阅没有创建成功", "error");
+  }
+}
+
+const SUBSCRIBE_KEYWORD_FORM = {
+  description: "按标题正则订阅，匹配的新文章由 AVDB 自动下载",
+  fields: [
+    { id: "regex", type: "text", label: "匹配正则（标题）", value: "", placeholder: "例如 深田咏美|三上悠亚" },
+    {
+      id: "scope",
+      type: "select",
+      label: "范围",
+      value: "site",
+      options: [
+        { id: "site", label: "当前站点" },
+        { id: "all", label: "全部站点" },
+      ],
+    },
+  ],
+};
+
+async function handleItemAction(payload) {
+  if (!payload || !payload.item) return;
+  if (payload.actionId === "download") return downloadItem(payload);
+  if (payload.actionId === "subscribe") return subscribeItem(payload, "section");
+  if (payload.actionId === "subscribeSite") return subscribeItem(payload, "site");
+  if (payload.actionId === "subscribeKeyword") return subscribeItem(payload, "keyword");
+}
+
 harbor.register({
   sidebar: { label: "AVDB", icon: "film" },
   page: { title: "AVDB" },
   settings: { title: "AVDB 设置" },
   search: { title: "AVDB" },
+  detailActions: [
+    { id: "download", label: "下载到 AVDB", scope: "plugin" },
+    { id: "subscribe", label: "订阅此分区", scope: "plugin" },
+    { id: "subscribeSite", label: "订阅此站点", scope: "plugin" },
+    { id: "subscribeKeyword", label: "按关键词订阅", scope: "plugin", form: SUBSCRIBE_KEYWORD_FORM },
+  ],
+  cardMenu: [
+    { id: "download", label: "下载到 AVDB", scope: "plugin" },
+    { id: "subscribe", label: "订阅此分区", scope: "plugin" },
+    { id: "subscribeSite", label: "订阅此站点", scope: "plugin" },
+    { id: "subscribeKeyword", label: "按关键词订阅", scope: "plugin", form: SUBSCRIBE_KEYWORD_FORM },
+  ],
 });
+
+harbor.on("cardMenu", (payload) => { void handleItemAction(payload); });
+harbor.on("detailAction", (payload) => { void handleItemAction(payload); });
 
 harbor.on("settings", async (payload) => {
   const values = payload && payload.values ? payload.values : {};
   const nextOrigin = typeof values.avdbOrigin === "string" ? values.avdbOrigin.trim() : "";
   const nextUsername = typeof values.avdbUsername === "string" ? values.avdbUsername.trim() : "";
   const nextPassword = typeof values.avdbPassword === "string" ? values.avdbPassword : "";
+  const nextDownloader = typeof values.avdbDownloader === "string" ? values.avdbDownloader.trim() : "";
+  const nextSavePath = typeof values.avdbSavePath === "string" ? values.avdbSavePath.trim() : "";
   const changed = nextOrigin !== origin || nextUsername !== username;
   origin = nextOrigin;
   username = nextUsername;
+  downloader = nextDownloader;
+  savePath = nextSavePath;
   if (changed) {
     token = "";
     index = {};

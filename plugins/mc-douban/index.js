@@ -1,5 +1,9 @@
 const PAGE_SIZE = 30;
 const MC_IMAGE_PROXY = "/api/v1/images/proxy";
+const FULL_LIST_LIMITS = {
+  "douban:movie:movie_top250": 250,
+  "douban:movie:movie_high_score": 500,
+};
 
 const GROUPS = [
   {
@@ -40,6 +44,7 @@ let query = "";
 let page = 1;
 let total = 0;
 let hasMore = false;
+let fullListing = { ref: "", titles: [] };
 let rows = [];
 let status = "loading";
 let errorText = "";
@@ -390,14 +395,36 @@ async function loadList() {
       hasMore = false;
     } else {
       const filter = currentFilter().filter;
-      const data = await mcRequest(
-        "httpGet",
-        "/api/v1/discover/collections/" + encodeURIComponent(filter.ref) + "/titles?limit=" + PAGE_SIZE + "&page=" + page,
-      );
-      titles = data && Array.isArray(data.titles) ? data.titles : [];
-      const count = Number(data && data.total_results);
-      total = Number.isFinite(count) && count > 0 ? Math.floor(count) : titles.length;
-      hasMore = Boolean(data && data.has_more);
+      const fullLimit = FULL_LIST_LIMITS[filter.ref] || 0;
+      if (fullLimit) {
+        // 豆瓣只有 Top 250 / 高分榜支持完整榜单；一次取全后按本地分页切片，
+        // 这样 Harbor 上拉到底时还能继续加载，而不是停在第一页 30 条。
+        if (page === 1 || fullListing.ref !== filter.ref || !fullListing.titles.length) {
+          const data = await mcRequest(
+            "httpGet",
+            "/api/v1/discover/collections/" + encodeURIComponent(filter.ref) + "/titles?limit=" + fullLimit + "&page=1",
+          );
+          fullListing = {
+            ref: filter.ref,
+            titles: data && Array.isArray(data.titles) ? data.titles : [],
+          };
+        }
+        const all = fullListing.titles;
+        const start = Math.max(0, (page - 1) * PAGE_SIZE);
+        titles = all.slice(start, start + PAGE_SIZE);
+        total = all.length;
+        hasMore = page * PAGE_SIZE < all.length;
+      } else {
+        fullListing = { ref: "", titles: [] };
+        const data = await mcRequest(
+          "httpGet",
+          "/api/v1/discover/collections/" + encodeURIComponent(filter.ref) + "/titles?limit=" + PAGE_SIZE + "&page=" + page,
+        );
+        titles = data && Array.isArray(data.titles) ? data.titles : [];
+        const count = Number(data && data.total_results);
+        total = Number.isFinite(count) && count > 0 ? Math.floor(count) : titles.length;
+        hasMore = Boolean(data && data.has_more);
+      }
     }
     if (gen !== requestGen) return;
     rows = await cardsFrom(titles);

@@ -1,11 +1,15 @@
 {
   "id": "mc-douban",
   "name": "MovieClaw 豆瓣",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "entry": "index.js",
   "author": "chqchshj",
   "description": "通过 MovieClaw 服务器浏览豆瓣电影和剧集榜单：分类、搜索、详情、海报都走 MovieClaw；在卡片或详情里点订阅，直接把订阅请求发给 MovieClaw。需要 MovieClaw 地址和令牌。",
-  "httpAllow": ["movie.douban.com", "m.douban.com", "doubanio.com"],
+  "httpAllow": [
+    "movie.douban.com",
+    "m.douban.com",
+    "doubanio.com"
+  ],
   "permissions": [
     "ui.sidebar",
     "ui.page",

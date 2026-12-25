@@ -16,6 +16,14 @@
       "author": "chqchshj",
       "description": "通过 MovieClaw 服务器浏览豆瓣电影和剧集榜单：分类、搜索、详情、海报都走 MovieClaw；在卡片或详情里点订阅，直接把订阅请求发给 MovieClaw。需要 MovieClaw 地址和令牌。",
       "path": "plugins/mc-douban"
+    },
+    {
+      "id": "avdb",
+      "name": "AVDB",
+      "version": "1.0.0",
+      "author": "chqchshj",
+      "description": "连接自建 AVDB：浏览帖子（资源库），按站点和分区筛选，搜索番号与关键词，查看详情、图集和资源链接。需要 AVDB 地址和账号。",
+      "path": "plugins/avdb"
     }
   ]
 }

@@ -1,4 +1,4 @@
-const PAGE_SIZE = 12;
+const PAGE_SIZE = 20;
 const VIEWS = ["poster", "list"];
 const FALLBACK_GROUPS = [
   { id: "site", label: "站点", filters: [{ id: "all", label: "全部" }] },
@@ -423,9 +423,12 @@ async function loadList() {
     filterId = groups[0].filters[0].id;
     groupId = groups[0].id;
   }
-  rows = [];
-  total = 0;
-  hasMore = false;
+  const paging = page > 1;
+  if (!paging) {
+    rows = [];
+    total = 0;
+    hasMore = false;
+  }
   status = "loading";
   errorText = "";
   errorAction = "";
@@ -800,16 +803,30 @@ harbor.on("settings", async (payload) => {
 
 harbor.on("filter", (payload) => {
   const id = payload && typeof payload.id === "string" ? payload.id : "";
-  const found = filterInfo(id);
-  if (!found) return;
-  const nextGroup = found.group.id;
+  const prevFilterId = filterId;
+  const prevGroupId = groupId;
+  let found = filterInfo(id);
+  if (!found && payload && Array.isArray(payload.ids)) {
+    for (const candidate of payload.ids) {
+      found = filterInfo(candidate);
+      if (found) break;
+    }
+  }
+  if (!found) {
+    if (!payload || payload.reason !== "page") return;
+  } else {
+    filterId = found.filter.id;
+    groupId = found.group.id;
+  }
+  if (!filterInfo(filterId)) {
+    filterId = groups[0].filters[0].id;
+    groupId = groups[0].id;
+  }
   const nextQuery = payload && typeof payload.query === "string" ? payload.query.trim().slice(0, 80) : "";
   const nextPage = payload && typeof payload.page === "number"
     ? Math.max(1, Math.min(100000, Math.floor(payload.page)))
     : 1;
-  if (id === filterId && nextGroup === groupId && nextQuery === query && nextPage === page && status !== "error") return;
-  filterId = id;
-  groupId = nextGroup;
+  if (filterId === prevFilterId && groupId === prevGroupId && nextQuery === query && nextPage === page && status !== "error") return;
   query = nextQuery;
   page = nextPage;
   void loadList();

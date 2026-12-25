@@ -102,7 +102,16 @@ function currentFilter() {
   return found || { group: GROUPS[0], filter: GROUPS[0].filters[0] };
 }
 function filterIdFromRef(ref) {
-  return String(ref || "").replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
+  const clean = String(ref || "").replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+  if (!clean) return "";
+  if (clean.length <= 32) return clean;
+  let hash = 2166136261;
+  for (let i = 0; i < clean.length; i += 1) {
+    hash ^= clean.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const suffix = (hash >>> 0).toString(36);
+  return (clean.slice(0, 32 - suffix.length - 1) + "-" + suffix).slice(0, 32);
 }
 
 async function ensureCollections() {
@@ -119,10 +128,10 @@ async function ensureCollections() {
         const list = data && Array.isArray(data.collections) ? data.collections : [];
         const filters = list.map((c) => ({
           id: filterIdFromRef(c && c.collection_ref),
-          label: clip(c && c.name ? c.name : c && c.collection_ref, 60),
+          label: clip(c && c.name ? c.name : c && c.collection_ref, 24),
           section: c && c.is_ranked ? "榜单" : "精选",
           ref: c && c.collection_ref,
-        })).filter((f) => f.id && f.ref);
+        })).filter((f) => f.id && f.ref).slice(0, 24);
         if (filters.length) groups.push({ id: mediaType, label, filters });
       }
       if (groups.length) GROUPS = groups;
@@ -548,9 +557,9 @@ async function detailFrom(data) {
     imageData(title.backdrop_url, 780),
   ]);
   const regions = [];
-  if (meta.country) regions.push(clip(meta.country, 40));
+  if (meta.country) regions.push(clip(meta.country, 24));
   const languages = [];
-  if (meta.language) languages.push(clip(meta.language, 40));
+  if (meta.language) languages.push(clip(meta.language, 24));
   return {
     title: name,
     originalTitle: original && original !== name ? original : "",
@@ -559,9 +568,9 @@ async function detailFrom(data) {
     poster,
     backdrop,
     rating: ratingOf(title.provider_rating),
-    genres: Array.isArray(title.genres) ? title.genres.slice(0, 8).map((g) => clip(g, 40)).filter(Boolean) : [],
-    runtime: kind === "movie" ? clip(title.extent_label, 40) : "",
-    episodes: kind === "tv" ? clip(title.extent_label, 40) : "",
+    genres: Array.isArray(title.genres) ? title.genres.slice(0, 8).map((g) => clip(g, 24)).filter(Boolean) : [],
+    runtime: kind === "movie" ? clip(title.extent_label, 24) : "",
+    episodes: kind === "tv" ? clip(title.extent_label, 24) : "",
     episodeList: [],
     photos: photos.filter(Boolean),
     regions,
@@ -838,7 +847,13 @@ harbor.on("home", () => {
 
 harbor.on("filter", (payload) => {
   const id = payload && typeof payload.id === "string" ? payload.id : "";
-  const found = filterInfo(id);
+  let found = filterInfo(id);
+  if (!found && payload && Array.isArray(payload.ids)) {
+    for (const candidate of payload.ids) {
+      found = filterInfo(candidate);
+      if (found) break;
+    }
+  }
   if (!found) return;
   const nextGroup = found.group.id;
   const nextQuery = payload && typeof payload.query === "string" ? payload.query.trim().slice(0, 80) : "";

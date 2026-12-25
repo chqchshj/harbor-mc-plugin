@@ -1,7 +1,7 @@
 const PAGE_SIZE = 20;
 const MC_IMAGE_PROXY = "/api/v1/images/proxy";
 
-const GROUPS = [
+const FALLBACK_GROUPS = [
   {
     id: "movie",
     label: "电影",
@@ -26,6 +26,8 @@ const GROUPS = [
   },
 ];
 
+let GROUPS = FALLBACK_GROUPS;
+
 const SORTS = [{ id: "default", label: "默认" }];
 const VIEWS = ["poster", "thumb", "list"];
 
@@ -46,6 +48,8 @@ let errorText = "";
 let errorAction = "";
 let requestGen = 0;
 let configReady = null;
+let collectionsReady = false;
+let collectionsLoading = null;
 
 function clip(value, max) {
   return String(value || "")
@@ -92,6 +96,41 @@ function currentFilter() {
   const found = filterInfo(filterId);
   return found || { group: GROUPS[0], filter: GROUPS[0].filters[0] };
 }
+function filterIdFromRef(ref) {
+  return String(ref || "").replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
+}
+
+async function ensureCollections() {
+  if (collectionsReady) return;
+  if (collectionsLoading) return collectionsLoading;
+  collectionsLoading = (async () => {
+    try {
+      const [movies, shows] = await Promise.all([
+        mcRequest("httpGet", "/api/v1/discover/collections?media_type=movie&provider=tmdb"),
+        mcRequest("httpGet", "/api/v1/discover/collections?media_type=tv&provider=tmdb"),
+      ]);
+      const groups = [];
+      for (const [mediaType, label, data] of [["movie", "电影", movies], ["tv", "剧集", shows]]) {
+        const list = data && Array.isArray(data.collections) ? data.collections : [];
+        const filters = list.map((c) => ({
+          id: filterIdFromRef(c && c.collection_ref),
+          label: clip(c && c.name ? c.name : c && c.collection_ref, 60),
+          section: c && c.is_ranked ? "榜单" : "精选",
+          ref: c && c.collection_ref,
+        })).filter((f) => f.id && f.ref);
+        if (filters.length) groups.push({ id: mediaType, label, filters });
+      }
+      if (groups.length) GROUPS = groups;
+    } catch {
+      // 拉不到分类时保留静态列表，不影响已有浏览。
+    } finally {
+      collectionsReady = true;
+      collectionsLoading = null;
+    }
+  })();
+  return collectionsLoading;
+}
+
 
 function titleRefFromId(id) {
   const value = String(id || "");
@@ -366,6 +405,13 @@ async function loadList() {
   if (!originBase() || !activeToken()) {
     showError("先在设置里填写 MovieClaw 令牌，或用成员账号登录", true);
     return;
+  }
+  await ensureCollections();
+  if (gen !== requestGen) return;
+  const current = currentFilter();
+  if (current.filter.id !== filterId) {
+    filterId = current.filter.id;
+    groupId = current.group.id;
   }
   rows = [];
   total = 0;
@@ -734,6 +780,8 @@ harbor.on("settings", async (payload) => {
   }
   publishSettings();
   if (changed || nextPassword) {
+    collectionsReady = false;
+    collectionsLoading = null;
     page = 1;
     void loadList();
     void publishHome();

@@ -1,7 +1,13 @@
 const PAGE_SIZE = 20;
 const VIEWS = ["poster", "list"];
+const SITE_FILTERS = [
+  { id: "web-sehuatang", label: "色花堂", value: { website: "sehuatang" } },
+  { id: "web-ltx", label: "LTX", value: { website: "ltx" } },
+  { id: "web-ltxjav", label: "LTXJAV", value: { website: "ltxjav" } },
+];
 const FALLBACK_GROUPS = [
-  { id: "site", label: "站点", filters: [{ id: "all", label: "全部" }] },
+  { id: "site", label: "站点", filters: [{ id: "all", label: "全部" }, ...SITE_FILTERS] },
+  { id: "section", label: "版块", filters: [{ id: "sec-all", label: "全部" }] },
 ];
 
 let origin = "";
@@ -304,20 +310,16 @@ function filterInfo(id) {
   return null;
 }
 
-function filterIdFor(group, indexValue) {
-  return (group === "site" ? "sec-" : "sub-") + indexValue;
-}
-
 function buildGroups(categories) {
-  const siteFilters = [{ id: "all", label: "全部" }];
-  const subFilters = [];
+  const siteFilters = [{ id: "all", label: "全部" }, ...SITE_FILTERS];
+  const sectionFilters = [{ id: "sec-all", label: "全部" }];
+  const subFilters = [{ id: "sub-all", label: "全部" }];
   (Array.isArray(categories) ? categories : []).forEach((section, si) => {
     if (!section || !section.name) return;
-    if (siteFilters.length < 24) {
-      siteFilters.push({
-        id: filterIdFor("site", si),
+    if (sectionFilters.length < 24) {
+      sectionFilters.push({
+        id: "sec-" + si,
         label: clip(section.name, 24),
-        section: "",
         value: { section: String(section.name) },
       });
     }
@@ -325,16 +327,18 @@ function buildGroups(categories) {
     cats.forEach((cat) => {
       if (!cat || !cat.name || subFilters.length >= 24) return;
       subFilters.push({
-        id: filterIdFor("sub", subFilters.length),
-        label: clip(section.name + " · " + cat.name, 24),
+        id: "sub-" + subFilters.length,
+        label: clip(cat.name, 24),
         section: clip(section.name, 8),
         value: { section: String(section.name), category: String(cat.name) },
       });
     });
   });
-  const next = [{ id: "site", label: "站点", filters: siteFilters }];
-  if (subFilters.length) next.push({ id: "sub", label: "分区", filters: subFilters });
-  return next;
+  return [
+    { id: "site", label: "站点", filters: siteFilters },
+    { id: "section", label: "版块", filters: sectionFilters },
+    { id: "sub", label: "分类", filters: subFilters },
+  ];
 }
 
 async function ensureCategories() {

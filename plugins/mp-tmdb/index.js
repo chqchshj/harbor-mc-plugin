@@ -1,4 +1,5 @@
 const PAGE_SIZE = 20;
+const MEDIA_SOURCE = "themoviedb";
 
 const GROUPS = [
   {
@@ -331,10 +332,30 @@ function detailFrom(item) {
   };
 }
 
+async function fetchDetailItem(id) {
+  const info = itemInfoFromId(id);
+  if (!info) return null;
+  const typeName = info.kind === "tv" ? "电视剧" : "电影";
+  const data = await mpRequest(
+    "httpGet",
+    "/api/v1/media/" + encodeURIComponent(info.media_id) +
+      "?media_source=" + MEDIA_SOURCE + "&type_name=" + encodeURIComponent(typeName),
+  );
+  return data && typeof data === "object" ? data : null;
+}
+
 harbor.handle("getDetail", async (args) => {
   await ensureConfig();
   const id = args && args.id ? String(args.id) : "";
-  const item = itemCache[id];
+  let item = itemCache[id];
+  if (!item) {
+    try {
+      item = await fetchDetailItem(id);
+      if (item) itemCache[id] = item;
+    } catch {
+      item = null;
+    }
+  }
   if (!item) throw new Error("没有这条详情");
   return detailFrom(item);
 });
@@ -362,15 +383,53 @@ harbor.handle("getActionForm", async (args) => {
   const tv = Boolean(info && info.kind === "tv");
   const fields = [];
   if (tv) {
-    fields.push({
-      id: "season",
-      type: "text",
-      label: "季",
-      value: "1",
-      placeholder: "1 或 1,2",
-      description: "用逗号分隔季号，每季提交一条订阅",
-    });
+    let seasonOptions = [];
+    try {
+      await ensureConfig();
+      if (originBase() && activeToken()) {
+        const list = await mpRequest(
+          "httpGet",
+          "/api/v1/media/seasons?media_source=" + MEDIA_SOURCE + "&media_id=" + encodeURIComponent(info.media_id),
+        );
+        seasonOptions = (Array.isArray(list) ? list : [])
+          .filter((s) => s && Number.isInteger(Number(s.season_number)) && Number(s.season_number) >= 0)
+          .slice(0, 200)
+          .map((s) => ({
+            id: String(s.season_number),
+            label: clip("第" + s.season_number + "季" + (s.episode_count ? "（" + s.episode_count + "集）" : ""), 24),
+          }));
+      }
+    } catch {
+      seasonOptions = [];
+    }
+    if (seasonOptions.length) {
+      const first = seasonOptions.find((o) => o.id === "1") ? "1" : seasonOptions[0].id;
+      fields.push({
+        id: "season",
+        type: "checks",
+        label: "季",
+        value: [first],
+        options: seasonOptions,
+        description: "至少选一季",
+      });
+    } else {
+      fields.push({
+        id: "season",
+        type: "text",
+        label: "季",
+        value: "1",
+        placeholder: "1 或 1,2",
+        description: "用逗号分隔季号，每季提交一条订阅",
+      });
+    }
   }
+  fields.push({
+    id: "keyword",
+    type: "text",
+    label: "搜索词（可选）",
+    value: "",
+    description: "留空按片名搜索",
+  });
   return {
     description: tv ? "提交剧集订阅到 MoviePilot。" : "提交电影订阅到 MoviePilot。",
     notice: "",
@@ -379,7 +438,9 @@ harbor.handle("getActionForm", async (args) => {
 });
 
 function parseSeasons(raw) {
-  const parts = String(raw || "1").split(/[,，\s]+/).filter(Boolean);
+  const parts = Array.isArray(raw)
+    ? raw.map((v) => String(v))
+    : String(raw || "1").split(/[,，\s]+/).filter(Boolean);
   const seasons = [];
   for (const part of parts) {
     if (!/^\d{1,3}$/.test(part)) return { seasons: [], error: "季号要填数字，例如 1 或 1,2" };
@@ -404,15 +465,21 @@ async function subscribe(payload) {
     const values = payload.values && typeof payload.values === "object" ? payload.values : {};
     const tv = info.kind === "tv";
     const body = {
-      name: cached.title || item.title || "",
+      name: cached.title || item.name || item.title || "",
       year: yearOf(cached.year || item.year),
       type: tv ? "电视剧" : "电影",
-      media_source: "themoviedb",
+      media_source: MEDIA_SOURCE,
       media_id: info.media_id,
     };
+    const kw = values.keyword && String(values.keyword).trim();
+    if (kw) body.keyword = kw.slice(0, 200);
     const parsed = tv ? parseSeasons(values.season) : { seasons: [], error: "" };
     if (parsed.error) {
       await harbor.call("notify", { message: parsed.error.slice(0, 80), level: "error" });
+      return;
+    }
+    if (tv && !parsed.seasons.length) {
+      await harbor.call("notify", { message: "至少选一季", level: "error" });
       return;
     }
     if (tv) {

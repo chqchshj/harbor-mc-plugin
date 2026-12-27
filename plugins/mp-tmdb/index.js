@@ -2,21 +2,28 @@ const PAGE_SIZE = 20;
 
 const GROUPS = [
   {
+    id: "trending",
+    label: "趋势",
+    filters: [
+      { id: "tmdb-trending", label: "流行趋势", section: "榜单", endpoint: "tmdb_trending" },
+    ],
+  },
+  {
     id: "movie",
     label: "电影",
     filters: [
-      { id: "movie-popular", label: "热门", section: "榜单", sort: "popularity.desc" },
-      { id: "movie-top", label: "高分", section: "榜单", sort: "vote_average.desc" },
-      { id: "movie-latest", label: "最新", section: "榜单", sort: "primary_release_date.desc" },
+      { id: "movie-popular", label: "热门", section: "榜单", endpoint: "tmdb_movies", sort: "popularity.desc" },
+      { id: "movie-top", label: "高分", section: "榜单", endpoint: "tmdb_movies", sort: "vote_average.desc" },
+      { id: "movie-latest", label: "最新", section: "榜单", endpoint: "tmdb_movies", sort: "primary_release_date.desc" },
     ],
   },
   {
     id: "tv",
     label: "剧集",
     filters: [
-      { id: "tv-popular", label: "热门", section: "榜单", sort: "popularity.desc" },
-      { id: "tv-top", label: "高分", section: "榜单", sort: "vote_average.desc" },
-      { id: "tv-latest", label: "最新", section: "榜单", sort: "first_air_date.desc" },
+      { id: "tv-popular", label: "热门", section: "榜单", endpoint: "tmdb_tvs", sort: "popularity.desc" },
+      { id: "tv-top", label: "高分", section: "榜单", endpoint: "tmdb_tvs", sort: "vote_average.desc" },
+      { id: "tv-latest", label: "最新", section: "榜单", endpoint: "tmdb_tvs", sort: "first_air_date.desc" },
     ],
   },
 ];
@@ -269,11 +276,10 @@ async function loadList() {
       total = items.length;
       hasMore = false;
     } else {
-      const endpoint = current.group.id === "movie" ? "tmdb_movies" : "tmdb_tvs";
-      items = await mpRequest(
-        "httpGet",
-        "/api/v1/discover/" + endpoint + "?sort_by=" + encodeURIComponent(current.filter.sort) + "&page=" + page,
-      );
+      const filter = current.filter;
+      let path = "/api/v1/recommend/" + filter.endpoint + "?page=" + page;
+      if (filter.sort) path += "&sort_by=" + encodeURIComponent(filter.sort);
+      items = await mpRequest("httpGet", path);
       items = Array.isArray(items) ? items : [];
       total = items.length;
       hasMore = items.length >= PAGE_SIZE;
@@ -295,7 +301,7 @@ async function publishHome() {
   try {
     await ensureConfig();
     if (!originBase() || !activeToken()) return;
-    const items = await mpRequest("httpGet", "/api/v1/discover/tmdb_movies?sort_by=popularity.desc&page=1");
+    const items = await mpRequest("httpGet", "/api/v1/recommend/tmdb_movies?sort_by=popularity.desc&page=1");
     const cards = await cardsFrom((Array.isArray(items) ? items : []).slice(0, 16));
     if (cards.length) harbor.setHome({ title: "TMDB 热门", items: cards });
   } catch {

@@ -5,18 +5,21 @@ const GROUPS = [
     id: "movie",
     label: "电影",
     filters: [
-      { id: "douban-movie-hot", label: "热门", section: "榜单", sort: "R", tags: "" },
-      { id: "douban-movie-latest", label: "最新", section: "榜单", sort: "U", tags: "" },
-      { id: "douban-movie-score", label: "高分", section: "榜单", sort: "S", tags: "豆瓣高分" },
+      { id: "douban-movie-showing", label: "正在热映", section: "榜单", endpoint: "douban_showing" },
+      { id: "douban-movie-hot", label: "热门", section: "榜单", endpoint: "douban_movie_hot" },
+      { id: "douban-movie-top250", label: "Top 250", section: "榜单", endpoint: "douban_movie_top250" },
+      { id: "douban-movie-movies", label: "豆瓣电影", section: "榜单", endpoint: "douban_movies", sort: "R" },
     ],
   },
   {
     id: "tv",
     label: "剧集",
     filters: [
-      { id: "douban-tv-hot", label: "热门", section: "榜单", sort: "R", tags: "" },
-      { id: "douban-tv-latest", label: "最新", section: "榜单", sort: "U", tags: "" },
-      { id: "douban-tv-score", label: "高分", section: "榜单", sort: "S", tags: "豆瓣高分" },
+      { id: "douban-tv-hot", label: "热门", section: "榜单", endpoint: "douban_tv_hot" },
+      { id: "douban-tv-chinese", label: "国产周榜", section: "榜单", endpoint: "douban_tv_weekly_chinese" },
+      { id: "douban-tv-global", label: "全球周榜", section: "榜单", endpoint: "douban_tv_weekly_global" },
+      { id: "douban-tv-animation", label: "动画", section: "榜单", endpoint: "douban_tv_animation" },
+      { id: "douban-tv-tvs", label: "豆瓣剧集", section: "榜单", endpoint: "douban_tvs", sort: "R" },
     ],
   },
 ];
@@ -269,14 +272,11 @@ async function loadList() {
       total = items.length;
       hasMore = false;
     } else {
-      const endpoint = current.group.id === "movie" ? "douban_movies" : "douban_tvs";
-      items = await mpRequest(
-        "httpGet",
-        "/api/v1/discover/" + endpoint +
-          "?sort=" + encodeURIComponent(current.filter.sort) +
-          "&tags=" + encodeURIComponent(current.filter.tags || "") +
-          "&page=" + page + "&count=" + PAGE_SIZE,
-      );
+      const filter = current.filter;
+      let path = "/api/v1/recommend/" + filter.endpoint + "?page=" + page + "&count=" + PAGE_SIZE;
+      if (filter.sort) path += "&sort=" + encodeURIComponent(filter.sort);
+      if (filter.tags) path += "&tags=" + encodeURIComponent(filter.tags);
+      items = await mpRequest("httpGet", path);
       items = Array.isArray(items) ? items : [];
       total = items.length;
       hasMore = items.length >= PAGE_SIZE;
@@ -300,7 +300,7 @@ async function publishHome() {
     if (!originBase() || !activeToken()) return;
     const items = await mpRequest(
       "httpGet",
-      "/api/v1/discover/douban_movies?sort=R&tags=&page=1&count=16",
+      "/api/v1/recommend/douban_movie_hot?page=1&count=16",
     );
     const cards = await cardsFrom((Array.isArray(items) ? items : []).slice(0, 16));
     if (cards.length) harbor.setHome({ title: "豆瓣热门", items: cards });

@@ -310,24 +310,227 @@ async function publishHome() {
   }
 }
 
-function detailFrom(item) {
+const detailCache = new Map();
+let tmdbKeyCache = "";
+
+function tmdbImageUrl(path, size) {
+  const s = String(path || "").trim();
+  if (!s) return "";
+  if (/^https?:\/\//i.test(s)) return s;
+  if (s.startsWith("/")) return "https://image.tmdb.org/t/p/" + (size || "w185") + s;
+  return "";
+}
+
+function genreNames(item) {
+  const out = [];
+  for (const g of (Array.isArray(item.genres) ? item.genres : [])) {
+    const name = typeof g === "string" ? g : (g && g.name) || "";
+    const s = clip(name, 24);
+    if (s && !out.includes(s) && out.length < 8) out.push(s);
+  }
+  return out;
+}
+
+function regionNames(item) {
+  const out = [];
+  const codes = { CN: "中国大陆", US: "美国", JP: "日本", KR: "韩国", HK: "中国香港", TW: "中国台湾", GB: "英国", FR: "法国", DE: "德国", IT: "意大利", ES: "西班牙", IN: "印度", TH: "泰国", RU: "俄罗斯", AU: "澳大利亚", CA: "加拿大", NZ: "新西兰", SG: "新加坡", MY: "马来西亚" };
+  const add = (v) => { const s = clip(v, 24); if (s && !out.includes(s) && out.length < 6) out.push(s); };
+  const origin = Array.isArray(item.origin_country) ? item.origin_country : [];
+  for (const c of origin) add(codes[c] || c);
+  for (const c of (Array.isArray(item.production_countries) ? item.production_countries : [])) {
+    if (c && typeof c === "object") {
+      const code = c.iso_3166_1;
+      if (code && origin.includes(code)) continue;
+      add(c.name || codes[code] || code);
+    } else add(c);
+  }
+  return out;
+}
+
+function languageNames(item) {
+  const out = [];
+  const add = (v) => { const s = clip(v, 24); if (s && !out.includes(s) && out.length < 6) out.push(s); };
+  for (const l of (Array.isArray(item.spoken_languages) ? item.spoken_languages : [])) {
+    if (typeof l === "string") add(l); else if (l) add(l.name || l.english_name);
+  }
+  for (const l of (Array.isArray(item.languages) ? item.languages : [])) {
+    if (typeof l === "string") add(l); else if (l) add(l.name || l.english_name);
+  }
+  return out;
+}
+
+function akaNames(item, title, originalTitle) {
+  const out = [];
+  for (const n of (Array.isArray(item.names) ? item.names : [])) {
+    const s = clip(n, 80);
+    if (!s || s === title || s === originalTitle) continue;
+    if (!out.includes(s) && out.length < 6) out.push(s);
+  }
+  return out;
+}
+
+function creditsFrom(item) {
+  const out = [];
+  const seen = new Set();
+  const push = (p, role) => {
+    if (!p || out.length >= 20) return;
+    const name = clip(p.name || p.original_name || "", 80);
+    if (!name) return;
+    const r = clip(role || "", 80) || "演职员";
+    const key = name + "\0" + r;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ name, role: r, poster: tmdbImageUrl(p.profile_path, "w185") });
+  };
+  for (const d of (Array.isArray(item.directors) ? item.directors : []).slice(0, 4)) push(d, "导演");
+  for (const a of (Array.isArray(item.actors) ? item.actors : []).slice(0, 20)) push(a, a && a.character ? a.character : "演员");
+  return out;
+}
+
+async function seasonEpisodes(item, card) {
+  const out = [];
+  const seen = new Set();
+  const tv = item.type === "电视剧" || item.type === "tv";
+  if (!tv) return out;
+  const pushEp = (seasonNumber, seasonName, epNumber, title, overview, poster) => {
+    if (out.length >= 400) return;
+    const epId = card + "-s" + seasonNumber + "e" + epNumber;
+    if (seen.has(epId)) return;
+    seen.add(epId);
+    out.push({
+      id: epId,
+      title: clip(title || ("第" + epNumber + "集"), 80),
+      overview: clip(overview || "", 280),
+      poster: poster || "",
+      index: epNumber,
+      season: clip(seasonName || ("第" + seasonNumber + "季"), 16),
+      playable: false,
+    });
+  };
+  const tmdbId = String(item.tmdb_id || (item.media_source === "themoviedb" ? item.media_id : "") || "");
+  if (item.media_source === "themoviedb" && /^\d+$/.test(tmdbId)) {
+    try {
+      const seasons = await mpRequest("httpGet", "/api/v1/tmdb/seasons/" + tmdbId);
+      const list = (Array.isArray(seasons) ? seasons : []).slice(0, 10);
+      const results = await Promise.all(list.map(async (s) => {
+        const num = Number(s && s.season_number);
+        if (!Number.isInteger(num) || num < 0) return [];
+        try {
+          const eps = await mpRequest("httpGet", "/api/v1/tmdb/" + tmdbId + "/" + num);
+          return (Array.isArray(eps) ? eps : []).map((e) => ({ s, num, e }));
+        } catch { return []; }
+      }));
+      for (const group of results) {
+        for (const row of group) {
+          const epNum = Number(row.e && row.e.episode_number);
+          if (!Number.isInteger(epNum)) continue;
+          pushEp(row.num, row.s && row.s.name, epNum, row.e.name, row.e.overview, tmdbImageUrl(row.e.still_path, "w300"));
+        }
+      }
+      if (out.length) return out;
+    } catch {
+      // fall through to seasons dict
+    }
+  }
+  const seasons = item.seasons && typeof item.seasons === "object" ? item.seasons : {};
+  const infos = Array.isArray(item.season_info) ? item.season_info : [];
+  const nameByNum = {};
+  for (const s of infos) { if (s && s.season_number != null) nameByNum[String(s.season_number)] = s.name; }
+  if (!Object.keys(nameByNum).length) {
+    try {
+      const list = await mpRequest("httpGet", "/api/v1/media/seasons?media_source=" + MEDIA_SOURCE + "&media_id=" + encodeURIComponent(item.media_id || ""));
+      for (const s of (Array.isArray(list) ? list : [])) {
+        if (s && s.season_number != null) nameByNum[String(s.season_number)] = s.name;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  for (const [sn, eps] of Object.entries(seasons)) {
+    const num = Number(sn);
+    if (!Number.isInteger(num)) continue;
+    for (const ep of (Array.isArray(eps) ? eps : [])) {
+      const epNum = Number(ep);
+      if (!Number.isInteger(epNum)) continue;
+      pushEp(num, nameByNum[String(num)], epNum, "第" + epNum + "集", "", "");
+    }
+  }
+  return out;
+}
+
+async function tmdbApiKey() {
+  if (tmdbKeyCache) return tmdbKeyCache;
+  try {
+    const data = await mpRequest("httpGet", "/api/v1/system/setting/TMDB_API_KEY");
+    const value = data && typeof data === "object" ? data.value : "";
+    tmdbKeyCache = typeof value === "string" ? value.trim() : "";
+  } catch {
+    tmdbKeyCache = "";
+  }
+  return tmdbKeyCache;
+}
+
+async function photosFrom(item) {
+  if (MEDIA_SOURCE !== "themoviedb") return [];
+  const tmdbId = String(item.tmdb_id || item.media_id || "");
+  if (!/^\d+$/.test(tmdbId)) return [];
+  const key = await tmdbApiKey();
+  if (!key) return [];
+  const kind = item.type === "电视剧" || item.type === "tv" ? "tv" : "movie";
+  try {
+    const res = await harbor.call("httpGet", {
+      url: "https://api.themoviedb.org/3/" + kind + "/" + tmdbId +
+        "/images?api_key=" + encodeURIComponent(key) + "&include_image_language=zh,en,null",
+      headers: { Accept: "application/json" },
+      includeHeaders: true,
+      timeoutMs: 8000,
+    });
+    if (!res || res.status < 200 || res.status >= 300 || typeof res.body !== "string") return [];
+    const parsed = JSON.parse(res.body);
+    const list = Array.isArray(parsed.backdrops) ? parsed.backdrops : [];
+    const out = [];
+    for (const b of list.slice(0, 12)) {
+      const path = b && b.file_path;
+      if (path && typeof path === "string") out.push({ url: "https://image.tmdb.org/t/p/w780" + path, caption: "" });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function detailFrom(item) {
+  const card = cardId(item);
+  const tv = item.type === "电视剧" || item.type === "tv";
+  const title = clip(item.title, 120);
+  const original = clip(item.original_title || item.original_name, 120);
+  const seasons = item.seasons && typeof item.seasons === "object" ? item.seasons : {};
+  let totalEpisodes = Number(item.number_of_episodes) || 0;
+  if (!totalEpisodes) {
+    for (const eps of Object.values(seasons)) if (Array.isArray(eps)) totalEpisodes += eps.length;
+  }
+  const [episodeList, photos] = await Promise.all([
+    tv && card ? seasonEpisodes(item, card) : Promise.resolve([]),
+    photosFrom(item),
+  ]);
   return {
-    title: clip(item.title, 120),
-    originalTitle: item.original_title && item.original_title !== item.title ? clip(item.original_title, 120) : "",
+    title,
+    originalTitle: original && original !== title ? original : "",
     year: yearOf(item.year),
     overview: clip(item.overview, 2000),
     poster: item.poster_path || "",
     backdrop: item.backdrop_path || "",
     rating: ratingOf(item.vote_average),
-    genres: Array.isArray(item.genres) ? item.genres.slice(0, 8).map((g) => clip(g, 24)).filter(Boolean) : [],
-    runtime: item.runtime ? clip(String(item.runtime) + " 分钟", 24) : "",
-    episodes: item.number_of_episodes ? clip(String(item.number_of_episodes) + " 集", 24) : "",
-    episodeList: [],
-    photos: [],
-    regions: [],
-    languages: [],
+    genres: genreNames(item),
+    runtime: !tv && item.runtime ? clip(String(item.runtime) + " 分钟", 24) : "",
+    episodes: tv && totalEpisodes ? clip(String(totalEpisodes) + " 集", 24) : "",
+    episodeList,
+    photos,
+    regions: regionNames(item),
+    languages: languageNames(item),
     releaseDate: clip(item.release_date || item.first_air_date, 40),
-    credits: [],
+    aka: akaNames(item, title, original),
+    credits: creditsFrom(item),
     playable: false,
   };
 }
@@ -347,17 +550,20 @@ async function fetchDetailItem(id) {
 harbor.handle("getDetail", async (args) => {
   await ensureConfig();
   const id = args && args.id ? String(args.id) : "";
-  let item = itemCache[id];
-  if (!item) {
-    try {
-      item = await fetchDetailItem(id);
-      if (item) itemCache[id] = item;
-    } catch {
-      item = null;
-    }
+  const cached = detailCache.get(id);
+  if (cached && Date.now() - cached.at < 300000) return cached.data;
+  let item = null;
+  try {
+    item = await fetchDetailItem(id);
+  } catch {
+    item = null;
   }
+  if (!item) item = itemCache[id] || null;
   if (!item) throw new Error("没有这条详情");
-  return detailFrom(item);
+  itemCache[id] = item;
+  const data = await detailFrom(item);
+  detailCache.set(id, { at: Date.now(), data });
+  return data;
 });
 
 harbor.handle("search", async (payload) => {

@@ -34,6 +34,9 @@ const VIEWS = ["poster", "thumb", "list"];
 
 let mpOrigin = "";
 let mpToken = "";
+let mpUsername = "";
+let mpUserToken = "";
+let mpUserName = "";
 let filterId = "movie-popular";
 let groupId = "movie";
 let query = "";
@@ -58,6 +61,20 @@ function originBase() {
 
 function activeToken() {
   return String(mpToken || "").trim();
+}
+
+function activeUserToken() {
+  return String(mpUserToken || "").trim();
+}
+
+function hasAuth() {
+  return Boolean(originBase() && (activeUserToken() || activeToken()));
+}
+
+async function saveConfig() {
+  await harbor.call("storageSet", {
+    value: { mpOrigin, mpToken, mpUsername, mpUserToken, mpUserName },
+  });
 }
 
 function ratingOf(value) {
@@ -91,6 +108,9 @@ async function ensureConfig() {
       const stored = saved && typeof saved === "object" ? saved : {};
       mpOrigin = typeof stored.mpOrigin === "string" ? stored.mpOrigin.trim() : "";
       mpToken = typeof stored.mpToken === "string" ? stored.mpToken.trim() : "";
+      mpUsername = typeof stored.mpUsername === "string" ? stored.mpUsername.trim() : "";
+      mpUserToken = typeof stored.mpUserToken === "string" ? stored.mpUserToken.trim() : "";
+      mpUserName = typeof stored.mpUserName === "string" ? stored.mpUserName.trim() : "";
     });
   }
   await configReady;
@@ -99,9 +119,11 @@ async function ensureConfig() {
 function publishSettings() {
   let notice = "";
   if (!originBase()) notice = "还没有 MoviePilot 地址";
-  else if (!activeToken()) notice = "还没有 MoviePilot API 令牌";
+  else if (activeUserToken()) notice = "当前登录用户：" + (mpUserName || mpUsername) + "（订阅记到该用户名下）";
+  else if (activeToken()) notice = "当前用 API 令牌（超级管理员身份，订阅记到管理员名下）";
+  else notice = "还没有配置登录方式：填 API 令牌，或用用户名 + 密码登录";
   harbor.setSettings({
-    description: "通过 MoviePilot 浏览 TMDB 电影和剧集：列表、搜索、详情走 MoviePilot 的发现接口，海报直接取 TMDB 图片；在卡片或详情里点「订阅到 MP」，订阅请求提交给 MoviePilot。需要 MoviePilot 地址和 API 令牌。",
+    description: "通过 MoviePilot 浏览并订阅。登录方式二选一：API 令牌是全局管理员身份；用户名 + 密码登录后以该用户身份请求，订阅记到该用户名下。",
     notice,
     fields: [
       {
@@ -115,25 +137,71 @@ function publishSettings() {
       {
         id: "mpToken",
         type: "text",
-        label: "MoviePilot API 令牌",
+        label: "API 令牌（管理员）",
         placeholder: "API_TOKEN",
         value: mpToken,
-        description: "MoviePilot 的 API 令牌",
+        description: "MoviePilot 的全局 API 令牌，按超级管理员身份；填了下面的用户名密码时以用户登录为准",
+      },
+      {
+        id: "mpUsername",
+        type: "text",
+        label: "用户名（区分用户）",
+        placeholder: "MoviePilot 登录名",
+        value: mpUsername,
+        description: "填 MoviePilot 里的用户账号，订阅会记到该用户名下",
+      },
+      {
+        id: "mpPassword",
+        type: "text",
+        label: "密码（仅登录时用）",
+        placeholder: "首次登录或令牌过期时填写",
+        value: "",
+        description: "不会保存；登录后只保存该用户的登录令牌（默认约 8 天有效）",
       },
     ],
   });
 }
 
+async function userLogin(password) {
+  const origin = originBase();
+  if (!origin) throw new Error("先填写 MoviePilot 地址");
+  if (!mpUsername) throw new Error("先填写 MoviePilot 用户名");
+  if (!password) throw new Error("填写 MoviePilot 密码");
+  const body = "username=" + encodeURIComponent(mpUsername) + "&password=" + encodeURIComponent(password);
+  const res = await harbor.call("httpPost", {
+    url: origin + "/api/v1/login/access-token",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body,
+    includeHeaders: true,
+  });
+  let parsed = null;
+  if (res && typeof res.body === "string" && res.body) {
+    try { parsed = JSON.parse(res.body); } catch {}
+  }
+  if (!res || res.status < 200 || res.status >= 300 || !parsed || !parsed.access_token) {
+    const detail = parsed && (parsed.message || parsed.detail)
+      ? String(parsed.message || parsed.detail)
+      : "登录失败（" + (res && res.status) + "）";
+    throw new Error(detail);
+  }
+  mpUserToken = String(parsed.access_token);
+  mpUserName = String(parsed.user_name || mpUsername);
+  return parsed;
+}
+
 async function mpRequest(method, path, body) {
   const origin = originBase();
-  const token = activeToken();
-  if (!origin || !token) throw new Error("先在设置里填写 MoviePilot 地址和 API 令牌");
+  const userToken = activeUserToken();
+  const apiToken = activeToken();
+  if (!origin || (!userToken && !apiToken)) throw new Error("先在设置里填写 MoviePilot 地址和登录方式");
   const sep = path.includes("?") ? "&" : "?";
+  const url = userToken ? origin + path : origin + path + sep + "apikey=" + encodeURIComponent(apiToken);
   const args = {
-    url: origin + path + sep + "apikey=" + encodeURIComponent(token),
+    url,
     headers: { Accept: "application/json", "Accept-Language": "zh-CN,zh;q=0.9" },
     includeHeaders: true,
   };
+  if (userToken) args.headers["Authorization"] = "Bearer " + userToken;
   if (body !== undefined) {
     args.headers["Content-Type"] = "application/json";
     args.body = JSON.stringify(body);
@@ -142,6 +210,12 @@ async function mpRequest(method, path, body) {
   let parsed = null;
   if (res && typeof res.body === "string" && res.body) {
     try { parsed = JSON.parse(res.body); } catch {}
+  }
+  if (res && res.status === 401 && userToken) {
+    mpUserToken = "";
+    await saveConfig();
+    publishSettings();
+    throw new Error("登录已过期，请在插件设置里重新填写密码");
   }
   if (!res || res.status < 200 || res.status >= 300 || (parsed && parsed.success === false)) {
     const message = parsed && (parsed.message || parsed.detail)
@@ -246,7 +320,7 @@ async function loadList() {
   const gen = ++requestGen;
   await ensureConfig();
   if (gen !== requestGen) return;
-  if (!originBase() || !activeToken()) {
+  if (!hasAuth()) {
     showError("先在设置里填写 MoviePilot 地址和 API 令牌", true);
     return;
   }
@@ -301,7 +375,7 @@ async function loadList() {
 async function publishHome() {
   try {
     await ensureConfig();
-    if (!originBase() || !activeToken()) return;
+    if (!hasAuth()) return;
     const items = await mpRequest("httpGet", "/api/v1/recommend/tmdb_movies?sort_by=popularity.desc&page=1");
     const cards = await cardsFrom((Array.isArray(items) ? items : []).slice(0, 16));
     if (cards.length) harbor.setHome({ title: "TMDB 热门", items: cards });
@@ -467,6 +541,23 @@ async function tmdbApiKey() {
   } catch {
     tmdbKeyCache = "";
   }
+  if (!tmdbKeyCache && mpToken) {
+    try {
+      const res = await harbor.call("httpGet", {
+        url: originBase() + "/api/v1/system/setting/TMDB_API_KEY?apikey=" + encodeURIComponent(mpToken),
+        headers: { Accept: "application/json" },
+        includeHeaders: true,
+        timeoutMs: 8000,
+      });
+      if (res && res.status >= 200 && res.status < 300 && typeof res.body === "string") {
+        const parsed = JSON.parse(res.body);
+        const value = parsed && parsed.data ? parsed.data.value : "";
+        tmdbKeyCache = typeof value === "string" ? value.trim() : "";
+      }
+    } catch {
+      // ignore
+    }
+  }
   return tmdbKeyCache;
 }
 
@@ -569,7 +660,7 @@ harbor.handle("getDetail", async (args) => {
 harbor.handle("search", async (payload) => {
   await ensureConfig();
   const keyword = payload && typeof payload.query === "string" ? payload.query.trim().slice(0, 80) : "";
-  if (!originBase() || !activeToken() || keyword.length < 2) return { items: [] };
+  if (!hasAuth() || keyword.length < 2) return { items: [] };
   try {
     const items = await mpRequest(
       "httpGet",
@@ -592,7 +683,7 @@ harbor.handle("getActionForm", async (args) => {
     let seasonOptions = [];
     try {
       await ensureConfig();
-      if (originBase() && activeToken()) {
+      if (hasAuth()) {
         const list = await mpRequest(
           "httpGet",
           "/api/v1/media/seasons?media_source=" + MEDIA_SOURCE + "&media_id=" + encodeURIComponent(info.media_id),
@@ -732,7 +823,26 @@ harbor.on("settings", async (payload) => {
   const values = payload && payload.values ? payload.values : {};
   if (typeof values.mpOrigin === "string") mpOrigin = values.mpOrigin.trim().replace(/\/$/, "");
   if (typeof values.mpToken === "string") mpToken = values.mpToken.trim();
-  await harbor.call("storageSet", { value: { mpOrigin, mpToken } });
+  const nextUsername = typeof values.mpUsername === "string" ? values.mpUsername.trim() : mpUsername;
+  const nextPassword = typeof values.mpPassword === "string" ? values.mpPassword.trim() : "";
+  if (nextUsername !== mpUsername) {
+    mpUsername = nextUsername;
+    mpUserToken = "";
+    mpUserName = "";
+  }
+  if (!mpUsername) {
+    mpUserToken = "";
+    mpUserName = "";
+  }
+  if (nextPassword && mpUsername) {
+    try {
+      await userLogin(nextPassword);
+      await harbor.call("notify", { message: "登录成功：" + (mpUserName || mpUsername), level: "success" });
+    } catch (error) {
+      await harbor.call("notify", { message: String(error instanceof Error ? error.message : error).slice(0, 80), level: "error" });
+    }
+  }
+  await saveConfig();
   configReady = Promise.resolve();
   publishSettings();
   page = 1;

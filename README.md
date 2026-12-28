@@ -40,3 +40,24 @@ Harbor 的第三方插件市场仓库。插件把 TMDB 浏览接到自己的 Mov
 - 设置里填 AVDB 地址（如 `http://192.168.2.3:8000`）和 AVDB 账号密码；密码只在登录时用，之后只保存令牌。
 - 卡片右键/详情可「下载到 AVDB」，也可按分区、站点或标题关键词创建订阅规则，由 AVDB 的 `download_by_route` 定时任务自动下载。
 - 资源本身是 magnet / ed2k 链接，Harbor 里不提供播放，只做浏览。
+
+## 插件列表与图标
+
+按 Harbor 插件市场最新规范（2026-12-27），每个插件目录都带 `icon-192.png` 与 `icon-512.png`，并在 `manifest.json` 里声明：
+
+```json
+"icons": [
+  { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+  { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" }
+]
+```
+
+| 插件 id | 名称 | 版本 | 说明 |
+| --- | --- | --- | --- |
+| `mc-tmdb` | MovieClaw TMDB | 1.1.5 | 通过 MovieClaw 浏览 TMDB，订阅到 MovieClaw |
+| `mc-douban` | MovieClaw 豆瓣 | 1.0.5 | 通过 MovieClaw 浏览豆瓣榜单，订阅到 MovieClaw |
+| `mp-tmdb` | MoviePilot TMDB | 1.3.1 | 通过 MoviePilot 浏览 TMDB，订阅到 MoviePilot |
+| `mp-douban` | MoviePilot 豆瓣 | 1.3.1 | 通过 MoviePilot 浏览豆瓣榜单，订阅到 MoviePilot |
+| `avdb` | AVDB | 1.1.3 | 浏览自建 AVDB 资源库并创建下载/订阅规则 |
+
+更新插件时请同时升高 `manifest.json` 和根目录 `catalog.json` 里的 `version`。

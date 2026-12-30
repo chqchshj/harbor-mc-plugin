@@ -37,6 +37,9 @@ let requestGen = 0;
 
 const itemCache = new Map();
 const imageCache = new Map();
+let imageHeadersReady = null;
+let imageHeadersKey = "";
+let imageHeadersSupported = false;
 
 function clip(value, max) {
   return String(value == null ? "" : value)
@@ -47,6 +50,56 @@ function clip(value, max) {
 
 function originBase() {
   return String(origin || "").trim().replace(/\/+$/, "");
+}
+
+function imageHost() {
+  try {
+    return new URL(originBase()).hostname;
+  } catch {
+    return "";
+  }
+}
+
+function proxyImageUrl(path, width, quality) {
+  const raw = typeof path === "string" ? path.trim() : "";
+  if (!raw) return "";
+  const base = originBase();
+  if (!base) return "";
+  let url = raw;
+  if (raw.startsWith("/")) url = base + raw;
+  else if (!/^https?:\/\//i.test(raw)) return "";
+  if (!url.startsWith(base + "/")) {
+    const w = Number(width) || 320;
+    const q = Number(quality) || 60;
+    url = base + "/api/v1/img-proxy/?url=" + encodeURIComponent(raw)
+      + "&mode=cover&w=" + w + "&q=" + q + "&fmt=webp&cover_all=1";
+  }
+  return url.length <= 2000 ? url : "";
+}
+
+async function ensureImageHeaders() {
+  const base = originBase();
+  const host = imageHost();
+  if (!base || !host || !token) {
+    imageHeadersSupported = false;
+    imageHeadersKey = "";
+    imageHeadersReady = null;
+    return;
+  }
+  const key = base + "\n" + token;
+  if (imageHeadersKey === key && imageHeadersReady) return imageHeadersReady;
+  imageHeadersKey = key;
+  imageHeadersReady = (async () => {
+    try {
+      await harbor.call("setImageHeaders", {
+        rules: [{ hosts: [host], headers: { Authorization: "Bearer " + token } }],
+      });
+      imageHeadersSupported = true;
+    } catch {
+      imageHeadersSupported = false;
+    }
+  })();
+  return imageHeadersReady;
 }
 
 async function ensureConfig() {
@@ -148,6 +201,7 @@ async function login(password) {
   if (!next) throw new Error("AVDB 没有返回登录令牌");
   token = next;
   await saveConfig();
+  await ensureImageHeaders();
 }
 
 async function avdb(method, path, body) {
@@ -170,6 +224,9 @@ async function avdb(method, path, body) {
       : "AVDB 返回 " + (res && res.status);
     if (res && res.status === 401) {
       token = "";
+      imageHeadersKey = "";
+      imageHeadersReady = null;
+      imageHeadersSupported = false;
       await saveConfig();
       publishSettings();
       throw new Error("登录已过期，请在设置里重新填写密码");
@@ -195,14 +252,9 @@ async function imageData(path) {
   if (!raw) return "";
   const base = originBase();
   if (!base || !token) return "";
-  let url = raw;
-  if (raw.startsWith("/")) url = base + raw;
-  else if (!/^https?:\/\//i.test(raw)) return "";
   // 外链图片经 AVDB 的图片代理取，避免把登录令牌发给第三方图床。
-  if (!url.startsWith(base + "/")) {
-    url = base + "/api/v1/img-proxy/?url=" + encodeURIComponent(raw)
-      + "&mode=cover&w=320&q=60&fmt=webp&cover_all=1";
-  }
+  const url = proxyImageUrl(raw, 320, 60);
+  if (!url) return "";
   if (imageCache.has(url)) return imageCache.get(url);
   const pending = (async () => {
     try {
@@ -224,6 +276,12 @@ async function imageData(path) {
   })();
   cacheImage(url, pending);
   return pending;
+}
+
+async function posterOf(item, width, quality) {
+  if (!item) return "";
+  if (imageHeadersSupported) return proxyImageUrl(item.img_list, width, quality);
+  return imageData(item.img_list);
 }
 
 async function mapPool(items, limit, fn) {
@@ -284,7 +342,7 @@ function badgesOf(item) {
 
 async function cardFrom(item) {
   if (!item || item.tid == null) return null;
-  const poster = await imageData(item.img_list);
+  const poster = await posterOf(item, 320, 60);
   return {
     id: String(item.tid),
     title: clip((item.number ? item.number + " " : "") + (item.title || ""), 80),
@@ -415,6 +473,8 @@ async function loadList() {
   }
   await ensureCategories();
   if (gen !== requestGen) return;
+  await ensureImageHeaders();
+  if (gen !== requestGen) return;
   const current = filterInfo(filterId);
   if (!current) {
     filterId = groups[0].filters[0].id;
@@ -436,7 +496,7 @@ async function loadList() {
       ...searchBody(query),
       page,
       page_size: PAGE_SIZE,
-      include_resource_groups: true,
+      include_resource_groups: false,
       defer_emby_library_names: true,
     };
     if (!query.trim() && active && active.filter.value) {
@@ -471,11 +531,12 @@ async function publishHome() {
     harbor.setHome([]);
     return;
   }
+  await ensureImageHeaders();
   try {
     const data = await avdb("httpPost", "/api/v1/articles/search", {
       page: 1,
       page_size: 8,
-      include_resource_groups: true,
+      include_resource_groups: false,
       defer_emby_library_names: true,
     });
     const items = data && Array.isArray(data.items) ? data.items : [];
@@ -487,12 +548,14 @@ async function publishHome() {
   }
 }
 
-async function resolveItem(id) {
+async function resolveItem(id, fresh) {
   const tid = String(id || "");
   if (!tid) return null;
-  if (itemCache.has(tid)) return itemCache.get(tid);
+  const cached = itemCache.get(tid);
+  if (!fresh && cached) return cached;
+  if (cached && Array.isArray(cached.resource_links)) return cached;
   const number = index[tid];
-  if (!number) return null;
+  if (!number) return cached || null;
   try {
     const data = await avdb("httpPost", "/api/v1/articles/search", {
       page: 1,
@@ -506,24 +569,30 @@ async function resolveItem(id) {
     const items = data && Array.isArray(data.items) ? data.items : [];
     remember(items);
     const found = items.find((it) => String(it.tid) === tid);
-    return found || null;
+    return found || cached || null;
   } catch {
-    return null;
+    return cached || null;
   }
 }
 
 harbor.handle("getDetail", async (args) => {
   await ensureConfig();
-  const item = await resolveItem(args && args.id);
+  await ensureImageHeaders();
+  const item = await resolveItem(args && args.id, true);
   if (!item) throw new Error("没有这条详情，请返回列表重新打开");
-  const poster = await imageData(item.img_list);
+  const poster = await posterOf(item, 780, 80);
   const photos = [];
   try {
     const gallery = await avdb("httpGet", "/api/v1/articles/" + encodeURIComponent(String(item.tid)) + "/images");
     const list = gallery && Array.isArray(gallery.images) ? gallery.images.slice(0, 4) : [];
     for (const url of list) {
-      const data = await imageData(url);
-      if (data) photos.push({ url: data, caption: "" });
+      if (imageHeadersSupported) {
+        const proxied = proxyImageUrl(url, 780, 80);
+        if (proxied) photos.push({ url: proxied, caption: "" });
+      } else {
+        const data = await imageData(url);
+        if (data) photos.push({ url: data, caption: "" });
+      }
     }
   } catch {}
   const tags = Array.isArray(item.tags) ? item.tags : [];
@@ -557,12 +626,13 @@ harbor.handle("search", async (payload) => {
   await ensureConfig();
   const keyword = payload && typeof payload.query === "string" ? payload.query.trim().slice(0, 80) : "";
   if (!originBase() || !token || keyword.length < 2) return { items: [] };
+  await ensureImageHeaders();
   try {
     const data = await avdb("httpPost", "/api/v1/articles/search", {
       ...searchBody(keyword),
       page: 1,
       page_size: 8,
-      include_resource_groups: true,
+      include_resource_groups: false,
       defer_emby_library_names: true,
     });
     const items = data && Array.isArray(data.items) ? data.items : [];
@@ -776,6 +846,9 @@ harbor.on("settings", async (payload) => {
   if (changed) {
     token = "";
     index = {};
+    imageHeadersKey = "";
+    imageHeadersReady = null;
+    imageHeadersSupported = false;
   }
   await saveConfig();
   configReady = Promise.resolve();

@@ -1,14 +1,16 @@
 const PAGE_SIZE = 20;
 const VIEWS = ["poster", "list"];
-const SITE_FILTERS = [
-  { id: "web-sehuatang", label: "色花堂", value: { website: "sehuatang" } },
-  { id: "web-ltx", label: "LTX", value: { website: "ltx" } },
-  { id: "web-ltxjav", label: "LTXJAV", value: { website: "ltxjav" } },
+const SITE_GROUPS = [
+  { id: "sehuatang", label: "色花堂", website: "sehuatang" },
+  { id: "ltx", label: "LTX", website: "ltx" },
+  { id: "ltxjav", label: "LTXJAV", website: "ltxjav" },
 ];
-const FALLBACK_GROUPS = [
-  { id: "site", label: "站点", filters: [{ id: "all", label: "全部" }, ...SITE_FILTERS] },
-  { id: "section", label: "版块", filters: [{ id: "sec-all", label: "全部" }] },
-];
+const LTX_SECTION_NAMES = new Set(["LTXJAV", "LTX破解"]);
+const FALLBACK_GROUPS = SITE_GROUPS.map((site) => ({
+  id: site.id,
+  label: site.label,
+  filters: [{ id: site.id + "-all", label: "全部", value: { website: site.website } }],
+}));
 
 let origin = "";
 let token = "";
@@ -21,8 +23,8 @@ let configReady = null;
 let groups = FALLBACK_GROUPS;
 let categoriesReady = false;
 let categoriesLoading = null;
-let filterId = "all";
-let groupId = "site";
+let filterId = "sehuatang-all";
+let groupId = "sehuatang";
 let query = "";
 let page = 1;
 let total = 0;
@@ -311,34 +313,25 @@ function filterInfo(id) {
 }
 
 function buildGroups(categories) {
-  const siteFilters = [{ id: "all", label: "全部" }, ...SITE_FILTERS];
-  const sectionFilters = [{ id: "sec-all", label: "全部" }];
-  const subFilters = [{ id: "sub-all", label: "全部" }];
+  const sectionFilters = [];
   (Array.isArray(categories) ? categories : []).forEach((section, si) => {
     if (!section || !section.name) return;
-    if (sectionFilters.length < 24) {
-      sectionFilters.push({
-        id: "sec-" + si,
-        label: clip(section.name, 24),
-        value: { section: String(section.name) },
-      });
-    }
-    const cats = Array.isArray(section.categories) ? section.categories : [];
-    cats.forEach((cat) => {
-      if (!cat || !cat.name || subFilters.length >= 24) return;
-      subFilters.push({
-        id: "sub-" + subFilters.length,
-        label: clip(cat.name, 24),
-        section: clip(section.name, 8),
-        value: { section: String(section.name), category: String(cat.name) },
-      });
+    const name = String(section.name).trim();
+    if (!name || LTX_SECTION_NAMES.has(name)) return;
+    if (sectionFilters.length >= 23) return;
+    sectionFilters.push({
+      id: "sehuatang-sec-" + si,
+      label: clip(name, 24),
+      value: { website: "sehuatang", section: name },
     });
   });
-  return [
-    { id: "site", label: "站点", filters: siteFilters },
-    { id: "section", label: "版块", filters: sectionFilters },
-    { id: "sub", label: "分类", filters: subFilters },
-  ];
+  return SITE_GROUPS.map((site) => ({
+    id: site.id,
+    label: site.label,
+    filters: site.website === "sehuatang"
+      ? [{ id: "sehuatang-all", label: "全部", value: { website: "sehuatang" } }, ...sectionFilters]
+      : [{ id: site.id + "-all", label: "全部", value: { website: site.website } }],
+  }));
 }
 
 async function ensureCategories() {
@@ -369,7 +362,7 @@ function publishGroups() {
   return groups.map((g) => ({
     id: g.id,
     label: g.label,
-    filters: g.filters.map((f) => ({ id: f.id, label: f.label, section: f.section || "" })),
+    filters: g.filters.map((f) => ({ id: f.id, label: f.label })),
   }));
 }
 

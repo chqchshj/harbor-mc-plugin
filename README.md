@@ -58,6 +58,6 @@ Harbor 的第三方插件市场仓库。插件把 TMDB 浏览接到自己的 Mov
 | `mc-douban` | MovieClaw 豆瓣 | 1.0.5 | 通过 MovieClaw 浏览豆瓣榜单，订阅到 MovieClaw |
 | `mp-tmdb` | MoviePilot TMDB | 1.3.1 | 通过 MoviePilot 浏览 TMDB，订阅到 MoviePilot |
 | `mp-douban` | MoviePilot 豆瓣 | 1.3.1 | 通过 MoviePilot 浏览豆瓣榜单，订阅到 MoviePilot |
-| `avdb` | AVDB | 1.1.3 | 浏览自建 AVDB 资源库并创建下载/订阅规则 |
+| `avdb` | AVDB | 1.1.4 | 浏览自建 AVDB 资源库并创建下载/订阅规则 |
 
 更新插件时请同时升高 `manifest.json` 和根目录 `catalog.json` 里的 `version`。

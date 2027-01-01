@@ -1,4 +1,5 @@
 const PAGE_SIZE = 20;
+const DEFAULT_OFFSET_DAYS = 180;
 const VIEWS = ["poster", "list"];
 const SITE_GROUPS = [
   { id: "sehuatang", label: "色花堂", website: "sehuatang" },
@@ -687,16 +688,22 @@ async function downloadItem(payload) {
   }
 }
 
-async function ensureSubscribeTask(ruleId) {
+function normalizeOffsetDays(value) {
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 1 && n <= 365 ? n : DEFAULT_OFFSET_DAYS;
+}
+
+async function ensureSubscribeTask(ruleId, offsetDays) {
   const tasks = await avdb("httpGet", "/api/v1/tasks/");
   const list = Array.isArray(tasks) ? tasks : [];
   const task = list.find((t) => t && t.task_func === "download_by_route" && t.task_name === "Harbor 订阅入库");
+  const offset = normalizeOffsetDays(offsetDays);
   if (!task) {
     return avdb("httpPost", "/api/v1/tasks/", {
       id: 0,
       task_name: "Harbor 订阅入库",
       task_func: "download_by_route",
-      task_args: JSON.stringify({ rule_id_list: [ruleId], offset_days: 1 }),
+      task_args: JSON.stringify({ rule_id_list: [ruleId], offset_days: offset }),
       task_cron: "0 * * * *",
       thread_count: 5,
       send_notification: false,
@@ -709,8 +716,9 @@ async function ensureSubscribeTask(ruleId) {
     ? args.rule_id_list.map((v) => Number(v)).filter((v) => Number.isInteger(v) && v > 0)
     : [];
   if (!ids.includes(ruleId)) ids.push(ruleId);
-  const offset = Number(args.offset_days) > 0 ? Number(args.offset_days) : 1;
-  if (ids.length === (Array.isArray(args.rule_id_list) ? args.rule_id_list.length : 0) && task.enable) return task;
+  const prevIdsLen = Array.isArray(args.rule_id_list) ? args.rule_id_list.length : 0;
+  const prevOffset = Number(args.offset_days);
+  if (ids.length === prevIdsLen && task.enable && prevOffset === offset) return task;
   return avdb("httpPut", "/api/v1/tasks/", {
     id: task.id,
     task_name: task.task_name,
@@ -755,8 +763,9 @@ async function createSubscribeRule(spec) {
     ruleId = created && created.id ? created.id : 0;
     if (!ruleId) throw new Error("AVDB 没有返回规则 ID");
   }
-  await ensureSubscribeTask(ruleId);
-  return { ruleId, created: !same };
+  const offsetDays = normalizeOffsetDays(spec.offsetDays);
+  await ensureSubscribeTask(ruleId, offsetDays);
+  return { ruleId, created: !same, offsetDays };
 }
 
 async function subscribeItem(payload, mode) {
@@ -771,21 +780,21 @@ async function subscribeItem(payload, mode) {
       const regex = typeof values.regex === "string" ? values.regex.trim() : "";
       if (!regex) throw new Error("填写标题匹配正则");
       const scope = values.scope === "all" ? "all" : "site";
-      spec = { website: scope === "all" ? "ALL" : (item.website || "ALL"), section: "ALL", category: "ALL", regex };
+      spec = { website: scope === "all" ? "ALL" : (item.website || "ALL"), section: "ALL", category: "ALL", regex, offsetDays: normalizeOffsetDays(values.offsetDays) };
     } else if (mode === "site") {
-      spec = { website: item.website || "ALL", section: "ALL", category: "ALL", regex: "" };
+      spec = { website: item.website || "ALL", section: "ALL", category: "ALL", regex: "", offsetDays: DEFAULT_OFFSET_DAYS };
     } else {
-      spec = { website: item.website || "ALL", section: item.section || "ALL", category: item.category || "ALL", regex: "" };
+      spec = { website: item.website || "ALL", section: item.section || "ALL", category: item.category || "ALL", regex: "", offsetDays: DEFAULT_OFFSET_DAYS };
     }
     const result = await createSubscribeRule(spec);
-    await notify(result.created ? "已创建订阅规则 #" + result.ruleId : "已订阅规则 #" + result.ruleId);
+    await notify("已存规则 #" + result.ruleId + "，并入「Harbor 订阅入库」任务（回溯" + result.offsetDays + "天，整点跑）；正则看 设置→规则");
   } catch (error) {
     await notify(error instanceof Error && error.message ? error.message : "订阅没有创建成功", "error");
   }
 }
 
 const SUBSCRIBE_KEYWORD_FORM = {
-  description: "按标题正则订阅，匹配的新文章由 AVDB 自动下载",
+  description: "建 AVDB 规则并并入「Harbor 订阅入库」定时任务，每整点自动下载；回溯天数按影片发布日期算",
   fields: [
     { id: "regex", type: "text", label: "匹配正则（标题）", value: "", placeholder: "例如 深田咏美|三上悠亚" },
     {
@@ -796,6 +805,19 @@ const SUBSCRIBE_KEYWORD_FORM = {
       options: [
         { id: "site", label: "当前站点" },
         { id: "all", label: "全部站点" },
+      ],
+    },
+    {
+      id: "offsetDays",
+      type: "select",
+      label: "回溯天数（按发布日期）",
+      value: "180",
+      options: [
+        { id: "180", label: "180 天（默认，含存量）" },
+        { id: "1", label: "1 天（只收新发布）" },
+        { id: "7", label: "7 天" },
+        { id: "30", label: "30 天" },
+        { id: "90", label: "90 天" },
       ],
     },
   ],
